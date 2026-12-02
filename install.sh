@@ -310,7 +310,7 @@ detect_format() {
   fi
   magic=$(od -An -tx1 -N4 "$f" 2>/dev/null | tr -d ' \n')
   case "$magic" in
-    cffaedfe)
+    cefaedfe)
       cpu=$(le32 4 "$f")
       case "$cpu" in
         16777228) printf 'macho-arm64\n' ;;
@@ -327,8 +327,9 @@ detect_format() {
       arm=0
       x64=0
       i=0
+      # fat_arch is 32 bytes; cpu is its second field, so cpu_i @ 8 + 32*i + 4.
       while [ "$i" -lt "$n" ]; do
-        cpu=$(be32 $((8 + i * 20)) "$f")
+        cpu=$(be32 $((12 + i * 32)) "$f")
         if [ "$cpu" = 16777228 ]; then arm=1; fi
         if [ "$cpu" = 16777223 ]; then x64=1; fi
         i=$((i + 1))

@@ -9,6 +9,8 @@
 !install.sh
 !install.cmd
 !install.ps1
+!tests/
+!tests/*
 !.github/
 !.github/ISSUE_TEMPLATE/
 !.github/ISSUE_TEMPLATE/*.yml

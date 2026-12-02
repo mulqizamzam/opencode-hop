@@ -1,0 +1,303 @@
+#!/bin/sh
+# Regression tests for the pure-logic functions in install.sh.
+# No network, no installation: we load the installer's function
+# definitions without running main(), then drive them with fixtures.
+#
+# Usage: sh tests/test-install-sh
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC="$HERE/../install.sh"
+PASS=0
+FAIL=0
+
+# Load install.sh up to (excluding) its trap/main lines.
+# Everything above `trap cleanup EXIT` is: init, colors, function defs.
+# NOTE: the eval'd body sets `set -eu`, so any command that may fail in this
+# process must sit inside an if-condition or use `|| rc=$?` (never bare),
+# and every die-prone case is run in a fresh `sh -c` subshell instead.
+body=$(sed '/^trap cleanup EXIT$/,$d' "$SRC")
+eval "$body"
+
+ok() { PASS=$((PASS + 1)); }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
+
+expect_eq() { # label actual expected
+  if [ "$2" = "$3" ]; then ok; else bad "$1: got '$2' want '$3'"; fi
+}
+
+# Run a snippet in a fresh sh with install.sh's functions loaded.
+# The snippet (first arg) sees $0=SRC, $1..$n=extra args.
+# Captures: rc in $rc, stdout+stderr in $out.
+fresh() { # <snippet> [args...]
+  _snip=$1; shift
+  rc=0
+  out=$(SNIP="$_snip" sh -c 'b=$(sed "/^trap cleanup EXIT\$/,\$d" "$0"); eval "$b"; eval "$SNIP"' "$SRC" "$@" 2>&1) || rc=$?
+}
+
+le_file=$(mktemp)
+f=$(mktemp)
+sums=$(mktemp)
+assetfile=$(mktemp)
+trap 'rm -f "$le_file" "$f" "$sums" "$assetfile"' EXIT
+
+# ---------------------------------------------------------------- le16/le32/be32
+# le16(01 02)=513 ; le32/be32(01 02 03 04)=67305985 / 16909060
+printf '\001\002' > "$le_file"
+expect_eq le16 "$(le16 0 "$le_file")" "513"
+printf '\001\002\003\004' > "$le_file"
+expect_eq le32 "$(le32 0 "$le_file")" "67305985"
+expect_eq be32 "$(be32 0 "$le_file")" "16909060"
+printf 'x' > "$le_file"
+expect_eq le32-short "$(le32 0 "$le_file")" "0"
+
+# ------------------------------------------------------------ detect_format: ELF
+# ELF64: e_ident 16 bytes (magic@0, class@4), e_type@16, e_machine@18.
+# e_machine: 62 = EM_X86_64 (076 octal), 183 = EM_AARCH64 (267 octal).
+elffix() { # machine bytes (le16, octal escapes)
+  {
+    printf '\177ELF\002'
+    printf '\000\000\000\000\000\000\000\000\000\000\000'   # pad e_ident to 16
+    printf '\002\000'                                       # e_type
+    printf "$1"                                             # e_machine
+  } > "$f"
+}
+elffix '\076\000'
+expect_eq elf-x64 "$(detect_format "$f")" "elf-x64"
+elffix '\267\000'
+expect_eq elf-arm64 "$(detect_format "$f")" "elf-arm64"
+
+# --------------------------------------------------- detect_format: thin Mach-O
+# cffaedfe + cpu@4 le32. arm64=16777228 (0x0100000C), x64=16777223 (0x01000007)
+printf '\316\372\355\376\014\000\000\001' > "$f"
+expect_eq macho-arm64 "$(detect_format "$f")" "macho-arm64"
+printf '\316\372\355\376\007\000\000\001' > "$f"
+expect_eq macho-x64 "$(detect_format "$f")" "macho-x64"
+
+# ------------------------------------------------------ detect_format: fat
+# fat header: cafebabe, nfat_arch@4 be32.
+# fat_arch entries are 32 bytes: offset(4) cpu(4) cpusubtype align reserved
+# size offsetalign archflags. cpu is the SECOND field -> cpu_i @ 8 + 32*i + 4.
+fatcpu() {
+  case "$1" in
+    arm64) printf '\001\000\000\014' ;;   # 0x0100000C big-endian
+    x64)   printf '\001\000\000\007' ;;   # 0x01000007
+    other) printf '\001\000\000\004' ;;   # 0x01000004
+  esac
+}
+mkfat() { # nfat c1 [c2]
+  {
+    printf '\312\376\272\276'
+    printf "\000\000\000\\0$1"           # nfat_arch be32
+    i=0
+    for c in "$2" "$3"; do
+      [ "$i" -ge "$1" ] && break
+      printf '\000\000\001\000'          # slice offset
+      fatcpu "$c"
+      printf '\000\000\000\001'         # cpusubtype
+      printf '\000\000\004\000'         # align
+      printf '\000\000\000\000'         # reserved
+      printf '\000\000\010\000'         # size
+      printf '\000\000\000\000'         # offsetalign
+      printf '\000\000\000\000'         # archflags
+      i=$((i + 1))
+    done
+  } > "$f"
+}
+mkfat 2 arm64 x64
+expect_eq fat-both-size "$(wc -c < "$f" | tr -d ' ')" "72"
+expect_eq fat-both-magic "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" "cafebabe"
+expect_eq fat-both "$(detect_format "$f")" "macho-fat-both"
+mkfat 1 arm64 ""
+expect_eq fat-arm64 "$(detect_format "$f")" "macho-fat-arm64"
+mkfat 1 x64 ""
+expect_eq fat-x64 "$(detect_format "$f")" "macho-fat-x64"
+mkfat 1 other ""
+expect_eq fat-other "$(detect_format "$f")" "macho-fat-other"
+
+# ------------------------------------------------------- detect_format: PE
+# MZ, peOffset@60 le32 = 0x80, PE\0\0 @0x80, machine@0x84 le16.
+mkpe() { # machine bytes (le16, octal escapes)
+  {
+    printf 'MZ'                                   # 0-1
+    head -c 58 /dev/zero                           # 2-59
+    printf '\200\000\000\000'                      # peOffset@60 = 0x80
+    head -c 64 /dev/zero                           # 64-127
+    printf 'PE\000\000'                            # PE sig @128
+    printf "$1"                                    # machine @132
+    head -c 28 /dev/zero                           # size >= peOffset+24
+  } > "$f"
+}
+mkpe '\144\206'    # 0x8664 x64
+expect_eq pe-x64 "$(detect_format "$f")" "pe-x64"
+mkpe '\144\252'    # 0xAA64 arm64
+expect_eq pe-arm64 "$(detect_format "$f")" "pe-arm64"
+{ printf 'MZ'; head -c 20 /dev/zero; } > "$f"   # peOffset field is zero -> truncated
+expect_eq pe-truncated "$(detect_format "$f")" "pe-truncated"
+{ printf 'MZ'; head -c 70 /dev/zero; } > "$f"     # peOffset = 0 -> truncated
+expect_eq pe-zero-offset "$(detect_format "$f")" "pe-truncated"
+
+# --------------------------------------------------------- detect_format: other
+printf '' > "$f"
+expect_eq empty "$(detect_format "$f")" "too-small"
+printf 'abc' > "$f"
+expect_eq too-small "$(detect_format "$f")" "too-small"
+printf '<!DOCTYPE html' > "$f"
+expect_eq html "$(detect_format "$f")" "html"
+printf 'PK\003\004\014\000\000\000' > "$f"
+expect_eq zip "$(detect_format "$f")" "archive"
+printf '\037\213\010\000\000\000\000\000' > "$f"
+expect_eq gzip "$(detect_format "$f")" "archive"
+printf '\375\067\172\130\000\000\006\000' > "$f"
+expect_eq xz "$(detect_format "$f")" "archive"
+printf 'some unknown text' > "$f"
+expect_eq unknown "$(detect_format "$f")" "unknown"
+
+# ---------------------------------------------------------------- check_format
+# Universal binary must be accepted on a host wanting either darwin slice,
+# and labelled (universal). Run each case in a fresh subshell so a die
+# cannot take this runner with it.
+mkfat 2 arm64 x64
+fresh 'WANT_FORMAT=macho-arm64; PRETTY_FORMAT="Mach-O arm64"; check_format "$1"; printf "%s" "$FORMAT"' "$f"
+if [ "$rc" -eq 0 ]; then
+  ok
+  expect_eq "fat-both label" "$out" "Mach-O arm64 (universal)"
+else
+  bad "check-format accept fat-both on arm64 host: $out"
+fi
+
+fresh 'WANT_FORMAT=macho-x64; PRETTY_FORMAT="Mach-O x86_64"; check_format "$1"' "$f"
+if [ "$rc" -eq 0 ]; then ok; else bad "check-format accept fat-both on x64 host: $out"; fi
+
+# elf-arm64 on a machine wanting elf-x64 must die.
+elffix '\267\000'
+fresh 'WANT_FORMAT=elf-x64; PRETTY_FORMAT="ELF x86_64"; check_format "$1"' "$f"
+if [ "$rc" -eq 1 ]; then ok; else bad "check-format elf-arm64 vs elf-x64 must die, rc=$rc: $out"; fi
+
+# --------------------------------------------------------------- verify_checksum
+printf 'hello world\n' > "$assetfile"
+real=$(sha256 "$assetfile")
+ASSET="opencode-hop-linux-x64"
+printf '%s  %s\n' "$real" "$ASSET" > "$sums"
+fresh 'ASSET="opencode-hop-linux-x64"; verify_checksum "$1" "$2"; printf "%s" "$CHECKSUM"' "$assetfile" "$sums"
+if [ "$rc" -eq 0 ]; then
+  expect_eq checksum-ok "$out" "OK"
+else
+  bad "verify_checksum: matching hash should pass: $out"
+fi
+
+printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" "opencode-hop-linux-x64" > "$sums"
+fresh 'ASSET="opencode-hop-linux-x64"; verify_checksum "$1" "$2"' "$assetfile" "$sums"
+if [ "$rc" -eq 1 ]; then ok; else bad "verify_checksum mismatch must die, rc=$rc"; fi
+
+printf 'other asset line\n' > "$sums"
+fresh 'ASSET="opencode-hop-linux-x64"; verify_checksum "$1" "$2"' "$assetfile" "$sums"
+if [ "$rc" -eq 1 ]; then ok; else bad "verify_checksum missing entry must die, rc=$rc"; fi
+
+# ----------------------------------------------------------------- parse_args
+parse_args --tag 1.2.3
+expect_eq tag-numeric-v "$TAG" "v1.2.3"
+parse_args --tag=v2.0.0
+expect_eq tag-eq "$TAG" "v2.0.0"
+parse_args --tag v2.0.0 --check
+expect_eq tag-spaced "$TAG" "v2.0.0"
+expect_eq mode-check "$MODE" "check"
+parse_args --dry-run
+expect_eq mode-dryrun "$MODE" "dry-run"
+fresh 'parse_args --tag -x'
+if [ "$rc" -eq 1 ]; then ok; else bad "parse_args --tag -x must die, rc=$rc"; fi
+fresh 'parse_args --tag "bad tag"'
+if [ "$rc" -eq 1 ]; then ok; else bad "parse_args 'bad tag' must die, rc=$rc"; fi
+fresh 'parse_args --tag='
+if [ "$rc" -eq 1 ]; then ok; else bad "parse_args --tag= empty must die, rc=$rc"; fi
+fresh 'parse_args --bogus'
+if [ "$rc" -eq 1 ]; then ok; else bad "parse_args unknown arg must die, rc=$rc"; fi
+
+# ------------------------------------------------------- install_binary (mock HOME)
+# Upgrade happy path, rollback on a failing binary, rollback on empty --version.
+# All run in fresh subshells with a fake HOME so nothing real is touched.
+fakehome=$(mktemp -d)
+BIN="$fakehome/.local/bin"
+mkdir -p "$BIN"
+cat > "$BIN/.oldbin" <<'EOF'
+#!/bin/sh
+case "$1" in
+  --version) printf 'opencode-hop v1.0\n' ;;
+  service) printf '127.0.0.1:4000\n' ;;
+esac
+exit 0
+EOF
+cp "$BIN/.oldbin" "$BIN/opencode-hop"
+chmod 755 "$BIN/opencode-hop"
+
+newok="$fakehome/new-ok"
+cat > "$newok" <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] && { printf 'opencode-hop v2.0\n'; exit 0; }
+exit 0
+EOF
+newbad="$fakehome/new-bad"
+cat > "$newbad" <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] && { printf 'crash\n' >&2; exit 3; }
+exit 0
+EOF
+newempty="$fakehome/new-empty"
+printf '#!/bin/sh\nexit 0\n' > "$newempty"
+
+# 1. good upgrade: TARGET ends up v2.0, no backup left behind
+fresh '
+  BIN_DIR=$(dirname "$1"); TARGET="$1"
+  install_binary "$2"
+  out=$("$TARGET" --version); printf "%s" "$out"
+' "$BIN/opencode-hop" "$newok"
+if [ "$rc" -eq 0 ] && [ "$out" = "opencode-hop v2.0" ] && [ ! -e "$BIN/.opencode-hop.previous" ]; then
+  ok
+else
+  bad "install_binary upgrade: rc=$rc out=$out backup=$([ -e "$BIN/.opencode-hop.previous" ] && echo yes || echo no)"
+fi
+
+# 2. failing binary: old v1.0 must be restored, backup removed
+cp "$BIN/.oldbin" "$BIN/opencode-hop"; chmod 755 "$BIN/opencode-hop"
+fresh '
+  BIN_DIR=$(dirname "$1"); TARGET="$1"
+  install_binary "$2"
+  out=$("$TARGET" --version 2>/dev/null); printf "%s" "$out"
+' "$BIN/opencode-hop" "$newbad"
+if [ "$rc" -eq 1 ] && [ -x "$BIN/opencode-hop" ]; then
+  restored=$( "$BIN/opencode-hop" --version )
+  if [ "$restored" = "opencode-hop v1.0" ] && [ ! -e "$BIN/.opencode-hop.previous" ]; then
+    ok
+  else
+    bad "install_binary rollback: restored='$restored' backup=$([ -e "$BIN/.opencode-hop.previous" ] && echo yes || echo no)"
+  fi
+else
+  bad "install_binary rollback: expected die, rc=$rc out=$out"
+fi
+
+# 3. binary that runs but prints no version: rolled back to old binary
+cp "$BIN/.oldbin" "$BIN/opencode-hop"; chmod 755 "$BIN/opencode-hop"
+fresh '
+  BIN_DIR=$(dirname "$1"); TARGET="$1"
+  install_binary "$2"
+  out=$("$TARGET" --version 2>/dev/null); printf "%s" "$out"
+' "$BIN/opencode-hop" "$newempty"
+if [ "$rc" -eq 1 ]; then
+  restored=$("$BIN/opencode-hop" --version)
+  if [ "$restored" = "opencode-hop v1.0" ]; then ok; else bad "install_binary empty-version rollback: got '$restored'"; fi
+else
+  bad "install_binary empty-version must die, rc=$rc out=$out"
+fi
+
+rm -rf "$fakehome"
+
+# ------------------------------------------------------------------- display
+expect_eq display-home "$(display "$HOME/foo")" "~/foo"
+expect_eq display-abs "$(display "/etc/hosts")" "/etc/hosts"
+
+# ----------------------------------------------------------------- rc_target
+expect_eq rc-zsh "$(SHELL=/bin/zsh rc_target)" "$HOME/.zshrc"
+expect_eq rc-fish "$(SHELL=/bin/fish rc_target)" "$HOME/.config/fish/config.fish"
+
+printf '\nPASS: %s\nFAIL: %s\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
