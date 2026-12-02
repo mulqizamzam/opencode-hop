@@ -114,8 +114,8 @@ body:
 
         Where to find them:
 
-        - macOS / Linux: `~/.local/share/opencode/tjk-warp/`
-        - Windows: `%USERPROFILE%\.local\share\opencode\tjk-warp\`
+        - macOS / Linux: `~/.local/share/opencode/tjk-hop-warp/`
+        - Windows: `%USERPROFILE%\.local\share\opencode\tjk-hop-warp\`
 
         **Do not attach `warp-device.json` or `warp-proxy-*.conf`.** Those files contain
         private keys and tokens. If you are unsure, attach only the two files above.
