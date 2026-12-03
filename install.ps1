@@ -91,6 +91,56 @@ function Get-Sha256 {
   (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
 }
 
+# Returns the expected hash (lowercase) for $Name in a SHA256SUMS file, or
+# $null when the file has no entry. Tolerates CRLF line endings (Windows
+# tooling) and matches the name as a whole field, so a longer entry like
+# <name>.sig never wins.
+function Get-SumsHash {
+  param([string]$SumsPath, [string]$Name)
+  $expected = $null
+  foreach ($line in Get-Content -Path $SumsPath) {
+    $trimmed = $line.Trim()
+    if ($trimmed -match "\s+$([regex]::Escape($Name))\s*$") {
+      $expected = ($trimmed -split '\s+')[0].ToLowerInvariant()
+      break
+    }
+  }
+  $expected
+}
+
+# install.cmd downloads this file to %TEMP%\opencode-hop-install.ps1 and runs
+# it before any hash check; while we are that bootstrap copy, verify ourselves
+# against the release SHA256SUMS before running installer logic. A mismatch
+# means the file was swapped out: abort. A missing entry or an unreachable
+# SHA256SUMS only warns, matching the limits of the asset check below.
+function Verify-BootstrapCopy {
+  $tempRoot = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+  $boot = Join-Path $tempRoot 'opencode-hop-install.ps1'
+  if (-not $PSCommandPath -or ($PSCommandPath -ine $boot)) { return }
+  $vtmp = Join-Path ([IO.Path]::GetTempPath()) ("opencode-hop-verify-" + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $vtmp | Out-Null
+  try {
+    $sums = Join-Path $vtmp 'SHA256SUMS'
+    try {
+      Invoke-Download -Url "$Base/SHA256SUMS" -OutFile $sums
+    } catch {
+      Write-Warning "could not download SHA256SUMS; the bootstrap copy was not verified."
+      return
+    }
+    $expected = Get-SumsHash -SumsPath $sums -Name 'install.ps1'
+    if (-not $expected) {
+      Write-Warning "SHA256SUMS has no entry for install.ps1; the bootstrap copy was not verified."
+      return
+    }
+    $actual = Get-Sha256 -Path $PSCommandPath
+    if ($actual -ne $expected) {
+      throw "checksum mismatch for install.ps1.`n  expected: $expected`n  actual:   $actual`nThe downloaded installer was altered; aborting."
+    }
+  } finally {
+    Remove-Item -Recurse -Force -Path $vtmp -ErrorAction SilentlyContinue
+  }
+}
+
 function Get-PeMachine {
   param([string]$Path)
   $stream = [IO.File]::OpenRead($Path)
@@ -443,6 +493,8 @@ try {
     $Release = 'latest'
   }
 
+  Verify-BootstrapCopy
+
   $Arch = Get-MachineArch
   $Machine = "Windows $Arch"
   $Asset = "$Prog-windows-$Arch.exe"
@@ -490,14 +542,7 @@ try {
     throw "could not download $Asset.`nManual download: https://github.com/$Repo/releases/latest`nAsset: $Asset`n$($_.Exception.Message)"
   }
 
-  $expected = $null
-  foreach ($line in Get-Content -Path $sums) {
-    $trimmed = $line.Trim()
-    if ($trimmed -match "\s+$([regex]::Escape($Asset))\s*$") {
-      $expected = ($trimmed -split '\s+')[0].ToLowerInvariant()
-      break
-    }
-  }
+  $expected = Get-SumsHash -SumsPath $sums -Name $Asset
   if (-not $expected) { throw "SHA256SUMS has no entry for $Asset" }
   $actual = Get-Sha256 -Path $file
   if ($actual -ne $expected) {

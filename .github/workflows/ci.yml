@@ -1,6 +1,8 @@
 # opencode-hop installer regression gate.
 # The binary is a release asset, not built here; what is built and shipped
 # from this repo is the installers, so CI runs their regression suite.
+# The sh half runs on Ubuntu; the ps1 half needs a PowerShell host, so it
+# runs on Windows, where pwsh ships preinstalled.
 name: ci
 
 on:
@@ -19,3 +21,11 @@ jobs:
 
       - name: Regression suite
         run: sh tests/run.sh
+
+  installers-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell regression suite
+        run: pwsh -NoProfile -File tests/test-install-ps1.ps1

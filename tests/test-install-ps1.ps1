@@ -68,27 +68,22 @@ $hello = Join-Path $dir 'hello.txt'
 $expectedSha = -join ([System.Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($hello)) | ForEach-Object { $_.ToString('x2') })
 Check 'Get-Sha256 known value' ((Get-Sha256 $hello) -eq $expectedSha)
 
-# --------------------- 5. SHA256SUMS matching (the exact loop shipped in main)
-function Test-SumsMatching([string]$sumsText, [string]$asset) {
-  $expected = $null
-  foreach ($line in ($sumsText -split "`n")) {
-    $trimmed = $line.Trim()
-    if ($trimmed -match "\s+$([regex]::Escape($asset))\s*$") {
-      $expected = ($trimmed -split '\s+')[0].ToLowerInvariant()
-      break
-    }
-  }
-  $expected
-}
+# --------------------- 5. SHA256SUMS matching (the shipped Get-SumsHash, not a copy)
+Get-Shipped 'Get-SumsHash'
+Invoke-Expression $script:fnText
 $h = ('a' * 64)
-$sums = @"
-$((($h[0..62]) -join '') + 'b')  opencode-hop-windows-x64.exe.sig
-$h  opencode-hop-windows-x64.exe
-$((($h[0..62]) -join '') + 'c')  opencode-hop-windows-arm64.exe
-"@
-Check 'sums: exact asset match' ((Test-SumsMatching $sums 'opencode-hop-windows-x64.exe') -eq $h)
-Check 'sums: superset name not matched' ((Test-SumsMatching $sums 'opencode-hop-windows-x64.exe.sig') -eq (($h[0..62] + 'b') -join ''))
-Check 'sums: missing asset'     ((Test-SumsMatching $sums 'opencode-hop-darwin-arm64') -eq $null)
+$sumsFile = Join-Path $dir 'SHA256SUMS'
+[IO.File]::WriteAllText($sumsFile, @(
+  ($((($h[0..62]) -join '') + 'b') + '  opencode-hop-windows-x64.exe.sig'),
+  ($h + '  opencode-hop-windows-x64.exe'),
+  ($((($h[0..62]) -join '') + 'c') + '  opencode-hop-windows-arm64.exe')
+) -join "`r`n")
+Check 'sums: exact asset match' ((Get-SumsHash $sumsFile 'opencode-hop-windows-x64.exe') -eq $h)
+Check 'sums: superset name not matched' ((Get-SumsHash $sumsFile 'opencode-hop-windows-x64.exe.sig') -eq (($h[0..62] + 'b') -join ''))
+Check 'sums: missing asset'     ((Get-SumsHash $sumsFile 'opencode-hop-darwin-arm64') -eq $null)
+$sumsCrlf = Join-Path $dir 'SHA256SUMS.crlf'
+[IO.File]::WriteAllText($sumsCrlf, ($h + "  opencode-hop-linux-x64`r`n"))
+Check 'sums: CRLF file matches' ((Get-SumsHash $sumsCrlf 'opencode-hop-linux-x64') -eq $h)
 
 # ------------- 5b. a registry READ failure must never lead to a PATH write
 # On non-Windows pwsh the registry API throws; Get-UserPathValue must return
@@ -147,6 +142,46 @@ if ($cleanupLine) {
 $sh = [IO.File]::ReadAllText((Join-Path $root 'install.sh'))
 Check 'sh: asset name parity' ($sh -match 'ASSET="\$PROG-\$OS-\$ARCH"')
 Check 'ps1: asset name parity' ($scriptText -match '\$Asset = "\$Prog-windows-\$Arch\.exe"')
+
+# ----------------- 8. bootstrap self-verification (shipped Verify-BootstrapCopy, no network)
+# install.cmd's hot path downloads this installer to %TEMP%\opencode-hop-install.ps1 and runs it
+# unverified; Verify-BootstrapCopy must hash-check that copy before any installer logic.
+Get-Shipped 'Get-Sha256'
+$shaFn = $script:fnText
+Get-Shipped 'Get-SumsHash'
+$sumsFn = $script:fnText
+Get-Shipped 'Verify-BootstrapCopy'
+$verifyFn = $script:fnText
+Invoke-Expression $verifyFn
+$bootCopy = Join-Path ([IO.Path]::GetTempPath()) 'opencode-hop-install.ps1'
+if (Test-Path $bootCopy) { Remove-Item -Force $bootCopy }   # stale bootstrap from a killed install.cmd
+$bootSums = Join-Path $dir 'boot-SHA256SUMS'
+$head = @'
+$ErrorActionPreference='Stop'
+$Base = 'https://example.invalid'
+'@
+$fakeFn = "function Invoke-Download { param([string]`$Url, [string]`$OutFile, [int]`$Retries = 3); Copy-Item -LiteralPath '$bootSums' -Destination `$OutFile -Force }"
+$bootstrapScript = (@($head, $shaFn, $sumsFn, $fakeFn, $verifyFn, 'Verify-BootstrapCopy', "Write-Host 'BOOT-OK'")) -join "`n"
+$bootstrapScript += "`n"
+[IO.File]::WriteAllText($bootCopy, $bootstrapScript)
+# The generated script's content does not depend on the fixture, so its own
+# hash is the 'good release' entry: a matching fixture must pass verification.
+$bootCopyHash = (Get-FileHash -Algorithm SHA256 -Path $bootCopy).Hash.ToLowerInvariant()
+function Invoke-Bootstrap { param([string]$File, [string]$SumsText)
+  [IO.File]::WriteAllText($script:bootSums, $SumsText)
+  pwsh -NoProfile -File $File 2>&1 | Out-String
+}
+$okOut = Invoke-Bootstrap $bootCopy ($bootCopyHash + '  install.ps1')
+Check 'bootstrap: matching hash runs' ($okOut -like '*BOOT-OK*')
+$swapped = Invoke-Bootstrap $bootCopy (('b' * 64) + '  install.ps1')
+Check 'bootstrap: swapped copy is fatal' ($swapped -like '*checksum mismatch*')
+$miss = Invoke-Bootstrap $bootCopy ''
+Check 'bootstrap: missing entry warns, continues' (($miss -like '*no entry*') -and ($miss -like '*BOOT-OK*'))
+$elsewhere = Join-Path $dir 'not-the-bootstrap.ps1'
+Copy-Item $bootCopy $elsewhere
+$skip = Invoke-Bootstrap $elsewhere ''
+Check 'bootstrap: non-bootstrap path skips verification' (($skip -like '*BOOT-OK*') -and ($skip -notlike '*no entry*'))
+Remove-Item -Force $bootCopy, $elsewhere, $bootSums
 
 Remove-Item -Recurse -Force $dir
 Write-Host ''

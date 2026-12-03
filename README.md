@@ -154,8 +154,11 @@ To remove everything: delete `~/.local/bin/opencode-hop`, then those four folder
   asset against the release's `SHA256SUMS`. That proves the download arrived
   intact; it does not prove the release is untouched, because the checksums
   come from the same origin and the releases are not code-signed yet.
-  Check the release page and the `install.sh` / `install.ps1` contents before
-  first use. `--tag` / `-Tag` pins a specific release instead of `latest`.
+  The `install.cmd` entry point checks the `install.ps1` copy it downloads
+  (that file is what actually runs) against the same `SHA256SUMS` before
+  executing it; a mismatch aborts the install. Check the release page and
+  the installer contents before first use. `--tag` / `-Tag` pins a specific
+  release instead of `latest`.
 - The 9router marker (`opencode.json`) is only created when no stock opencode
   is visible; existing config files are never modified.
 - `~/.local/share/opencode/tjk-hop-warp/` contains private keys and tokens in

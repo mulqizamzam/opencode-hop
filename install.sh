@@ -598,13 +598,9 @@ add_path() {
   fi
   local shell_name rc line
   shell_name=$(basename "${SHELL:-sh}")
-  if [ "$shell_name" = fish ] && have fish; then
-    if fish -c 'fish_add_path "$HOME/.local/bin"' >/dev/null 2>&1; then
-      PATH_STATUS="added with fish_add_path"
-      PATH="$BIN_DIR:$PATH"
-      return 0
-    fi
-  fi
+  # fish: the config.fish line below is the persistent form. A
+  # fish_add_path run inside `fish -c` only touches the session that
+  # exits immediately; nothing survives for the user's fish shells.
   rc=$(rc_target)
   PATH_RC="$rc"
   if [ -f "$rc" ] && grep -Fq '.local/bin' "$rc" 2>/dev/null; then
@@ -640,12 +636,7 @@ path_plan() {
     PATH_STATUS="already on PATH"
     return 0
   fi
-  local shell_name rc
-  shell_name=$(basename "${SHELL:-sh}")
-  if [ "$shell_name" = fish ] && have fish; then
-    PATH_STATUS="would add with fish_add_path"
-    return 0
-  fi
+  local rc
   rc=$(rc_target)
   if [ -f "$rc" ] && grep -Fq '.local/bin' "$rc" 2>/dev/null; then
     PATH_STATUS="already in $(display "$rc")"

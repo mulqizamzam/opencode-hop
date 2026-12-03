@@ -301,6 +301,40 @@ fi
 
 rm -rf "$fakehome"
 
+# ------------------------------------------------------------- add_path (fish, fake HOME)
+# Regression: the installer used to run `fish -c fish_add_path`, which
+# only touches the session that exits immediately, and reported success
+# without persisting anything. Fish must get a config.fish line instead.
+fakefish=$(mktemp -d)
+FISHRC="$fakefish/.config/fish/config.fish"
+
+fresh '
+  HOME="$1"; SHELL=/usr/bin/fish; BIN_DIR="$1/.local/bin"; TARGET="$BIN_DIR/opencode-hop"
+  add_path; printf "%s" "$PATH_STATUS"
+' "$fakefish"
+if [ "$rc" -eq 0 ]; then
+  expect_eq "fish add_path status" "$out" "added to ~/.config/fish/config.fish"
+  if grep -Fq 'fish_add_path "$HOME/.local/bin"' "$FISHRC"; then
+    ok
+  else
+    bad "fish config.fish must contain the fish_add_path line"
+  fi
+else
+  bad "fish add_path must succeed, rc=$rc out=$out"
+fi
+
+fresh '
+  HOME="$1"; SHELL=/usr/bin/fish; BIN_DIR="$1/.local/bin"; TARGET="$BIN_DIR/opencode-hop"
+  add_path; printf "%s" "$PATH_STATUS"
+' "$fakefish"
+if [ "$rc" -eq 0 ]; then
+  expect_eq "fish add_path rerun" "$out" "already in ~/.config/fish/config.fish"
+else
+  bad "fish add_path rerun must succeed, rc=$rc out=$out"
+fi
+
+rm -rf "$fakefish"
+
 # ------------------------------------------------------------------- display
 expect_eq display-home "$(display "$HOME/foo")" "~/foo"
 expect_eq display-abs "$(display "/etc/hosts")" "/etc/hosts"
