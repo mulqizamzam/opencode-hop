@@ -90,6 +90,27 @@ Check 'sums: exact asset match' ((Test-SumsMatching $sums 'opencode-hop-windows-
 Check 'sums: superset name not matched' ((Test-SumsMatching $sums 'opencode-hop-windows-x64.exe.sig') -eq (($h[0..62] + 'b') -join ''))
 Check 'sums: missing asset'     ((Test-SumsMatching $sums 'opencode-hop-darwin-arm64') -eq $null)
 
+# ------------- 5b. a registry READ failure must never lead to a PATH write
+# On non-Windows pwsh the registry API throws; Get-UserPathValue must return
+# an error sentinel (not $null) and Add-UserPath must refuse to write.
+Get-Shipped 'Get-UserPathValue'
+Invoke-Expression $script:fnText
+Get-Shipped 'Test-UserPathContainsBin'
+Invoke-Expression $script:fnText
+Get-Shipped 'Add-UserPath'
+Invoke-Expression $script:fnText
+$script:BinDir = 'C:\fake\bin'
+$script:PathStatus = ''
+if ($null -eq $env:Path) { $env:Path = '' }   # some hosts run pwsh without PATH set
+$v = Get-UserPathValue
+if ($v -and $v.Error) {
+  Add-UserPath 6>$null
+  Check 'ps1: registry read error refuses PATH write' ($script:PathStatus -like 'could not read*') ("PathStatus: " + $script:PathStatus)
+} else {
+  # Registry readable on this host (Windows runner): refusal path not exercised.
+  Check 'ps1: registry readable, refusal path skipped' $true
+}
+
 # ---------------- 6. finally-block temp cleanup (regression guard for the shipped command)
 # Extract the cleanup command line from the top-level finally block and run it
 # for real against a non-empty temp directory: it must delete it, no errors.

@@ -150,6 +150,10 @@ function Get-StockOpencode {
   }
 }
 
+# Returns $null when the user has no Path value at all (legitimately empty).
+# Returns an object with .Error = $true when the value could NOT be read:
+# a read failure must never be mistaken for "no PATH", or the installer would
+# overwrite the user's PATH with just the install directory.
 function Get-UserPathValue {
   $key = $null
   try {
@@ -158,9 +162,9 @@ function Get-UserPathValue {
     $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     if ($null -eq $raw) { return $null }
     $kind = $key.GetValueKind('Path')
-    return [pscustomobject]@{ Value = [string]$raw; Kind = $kind }
+    return [pscustomobject]@{ Error = $false; Value = [string]$raw; Kind = $kind }
   } catch {
-    return $null
+    return [pscustomobject]@{ Error = $true; Value = $null; Kind = $null }
   } finally {
     if ($key) { $key.Dispose() }
   }
@@ -168,7 +172,7 @@ function Get-UserPathValue {
 
 function Test-UserPathContainsBin {
   $current = Get-UserPathValue
-  if (-not $current -or -not $current.Value) { return $false }
+  if ($null -eq $current -or $current.Error -or -not $current.Value) { return $false }
   $expanded = [Environment]::ExpandEnvironmentVariables($current.Value)
   foreach ($part in $expanded.Split(';')) {
     if ($part -and ($part.TrimEnd('\') -ieq $BinDir.TrimEnd('\'))) { return $true }
@@ -178,12 +182,15 @@ function Test-UserPathContainsBin {
 
 function Add-UserPath {
   try {
-    if (Test-UserPathContainsBin) {
+    $current = Get-UserPathValue
+    if ($current -and $current.Error) {
+      $script:PathStatus = 'could not read user PATH; not changed'
+      Write-Warning "could not read the user PATH value; add $BinDir manually."
+    } elseif (Test-UserPathContainsBin) {
       $script:PathStatus = 'already on user PATH'
     } else {
-      $current = Get-UserPathValue
       $userPath = ''
-      if ($current) { $userPath = $current.Value.TrimEnd(';') }
+      if ($current -and $current.Value) { $userPath = $current.Value.TrimEnd(';') }
       if ($userPath) { $newPath = "$BinDir;$userPath" } else { $newPath = $BinDir }
       $kind = [Microsoft.Win32.RegistryValueKind]::String
       if ($current -and $current.Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
