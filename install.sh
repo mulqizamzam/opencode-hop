@@ -222,16 +222,22 @@ download() {
   local url dest
   url=$1
   dest=$2
+  # --speed-limit/--speed-time: abort a transfer that trickles below 1 KB/s
+  # for 30 s instead of hanging on a dead link.
   if have curl; then
     if [ -t 2 ]; then
-      curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --progress-bar -o "$dest" "$url"
+      curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --progress-bar -o "$dest" "$url"
     else
-      curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
+      curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 -o "$dest" "$url"
     fi
     return $?
   fi
   if have wget; then
-    wget -O "$dest" "$url"
+    # GNU wget: retries + timeouts; busybox/curl-aliased wget: portable flags only.
+    case "$(wget --version 2>&1 | head -n 1)" in
+      GNU*) wget -O "$dest" --tries=3 --timeout=20 --retry-connrefused "$url" ;;
+      *) wget -O "$dest" "$url" ;;
+    esac
     return $?
   fi
   die "curl or wget is required to download opencode-hop"
@@ -254,7 +260,8 @@ verify_checksum() {
   local file sums expected actual
   file=$1
   sums=$2
-  expected=$(awk -v a="$ASSET" '$2 == a { print tolower($1); exit }' "$sums")
+  # { sub(/\r$/, "") } strips a trailing CR so CRLF SHA256SUMS files still match.
+  expected=$(awk -v a="$ASSET" '{ sub(/\r$/, "") } $2 == a { print tolower($1); exit }' "$sums")
   if [ -z "$expected" ]; then
     die "SHA256SUMS has no entry for $ASSET"
   fi

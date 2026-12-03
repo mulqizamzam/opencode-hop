@@ -186,6 +186,16 @@ else
   bad "verify_checksum: matching hash should pass: $out"
 fi
 
+# CRLF-terminated SHA256SUMS (Windows tooling, some release pipelines) must still match:
+# the awk matcher strips the trailing CR from each line.
+printf '%s  %s\r\n' "$real" "$ASSET" > "$sums"
+fresh 'ASSET="opencode-hop-linux-x64"; verify_checksum "$1" "$2"; printf "%s" "$CHECKSUM"' "$assetfile" "$sums"
+if [ "$rc" -eq 0 ]; then
+  expect_eq checksum-crlf "$out" "OK"
+else
+  bad "verify_checksum CRLF sums must pass: $out"
+fi
+
 printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" "opencode-hop-linux-x64" > "$sums"
 fresh 'ASSET="opencode-hop-linux-x64"; verify_checksum "$1" "$2"' "$assetfile" "$sums"
 if [ "$rc" -eq 1 ]; then ok; else bad "verify_checksum mismatch must die, rc=$rc"; fi
