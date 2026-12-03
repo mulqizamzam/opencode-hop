@@ -111,7 +111,11 @@ release: `... | sh -s -- --tag v2.3.5`.
    source ~/.zshrc      # or ~/.bashrc
    ```
 
-   Windows: `setx PATH "$env:USERPROFILE\bin;$env:Path"`, then open a new terminal.
+   Windows: add `%USERPROFILE%\bin` to the front of your **user** PATH — Windows
+    Settings → System → About → Advanced system settings → Environment
+    variables → edit the user `Path`. Do not use `setx PATH`: it truncates
+    values over 1024 characters and expands `%VARS%` out of the value, both of
+    which can break an existing PATH. Then open a new terminal.
 
 5. **Run it**:
 
@@ -143,6 +147,20 @@ After upgrading the binary, run `opencode-hop service restart` once: a running p
 code it already loaded.
 
 To remove everything: delete `~/.local/bin/opencode-hop`, then those four folders.
+
+## Security
+
+- The installers download from this repository's GitHub releases and verify the
+  asset against the release's `SHA256SUMS`. That proves the download arrived
+  intact; it does not prove the release is untouched, because the checksums
+  come from the same origin and the releases are not code-signed yet.
+  Check the release page and the `install.sh` / `install.ps1` contents before
+  first use. `--tag` / `-Tag` pins a specific release instead of `latest`.
+- The 9router marker (`opencode.json`) is only created when no stock opencode
+  is visible; existing config files are never modified.
+- `~/.local/share/opencode/tjk-hop-warp/` contains private keys and tokens in
+  `warp-device.json` and `warp-proxy-*.conf`. Never share those files; the
+  bug-report template asks for `warp.log` and `warp-burned.json` only.
 
 ## License
 
